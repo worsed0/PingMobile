@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Пинг</title>
+<style>
+body { max-width:480px; margin:auto; padding:16px; font:17px -apple-system,Arial,sans-serif; color:#202124 }
+button,input { font:inherit; width:100%; min-height:44px; margin:4px 0; box-sizing:border-box; padding:8px }
+button { color:#134ea5; background:#f0f3f8; border:0; border-radius:6px }
+h2 { font-size:21px; overflow-wrap:anywhere }
+p { overflow-wrap:anywhere; white-space:pre-wrap }
+#status { color:#a22024 }
+.mine { text-align:right }
+.mine button { width:auto; font-size:15px; margin-left:6px }
+
+input {border:1px solid #aeb8c4;border-radius:8px}
+input[type=checkbox]{width:19px;min-height:19px;vertical-align:middle;margin-right:8px}
+label{display:block;font-size:15px;margin:6px 0}
+#rows>p {background:#edeff2;padding:12px;width:fit-content;max-width:85%;border-radius:12px;margin:12px 0}
+#rows>.mine{background:#dcebff;margin-left:auto}
+#rows small{display:block;color:#355170;font-size:13px;margin-bottom:6px}
+#rows>button{text-align:left;padding:12px;color:#172331;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rows>button small{margin:5px 0 0;overflow:hidden;text-overflow:ellipsis}
+.mine button{background:transparent;min-height:35px;padding:4px 5px 0;margin:6px 0 0}
+.mine button:last-child{color:#ab2631}
+#send button,#auth button:first-of-type{background:#185aaf;color:white}
+</style>
+<h2 id="title">Пинг</h2>
+<div id="status" role="alert"></div>
+<form id="auth">
+  <input id="name" placeholder="Логин" maxlength="24" autocomplete="username" required>
+  <input id="password" placeholder="Пароль (от 6 символов)" type="password" minlength="6" maxlength="128" required>
+  <label><input id="reveal" type="checkbox">Показать пароль</label>
+  <button>Войти</button>
+  <button type="button" id="register">Зарегистрироваться</button>
+  <p>Используй учебный пароль. Оставь Пинг открытым на Android.</p>
+</form>
+<div id="app" hidden>
+  <button id="back">К списку</button>
+  <button id="exit">Выйти</button>
+  <div id="rows"></div>
+  <form id="send" hidden>
+    <input id="message" maxlength="1000" placeholder="Сообщение" autocomplete="off" required>
+    <button>Отправить</button>
+  </form>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let token = "", peer = 0, peerName = "", last = "", busy = false, myName = "";
+let reading = false, pending = null;
+function button(parent, title, action) {
+  const b = document.createElement("button");
+  b.textContent = title;
+  b.onclick = action;
+  parent.append(b);
+  return b;
+}
+$("reveal").onchange = () => $("password").type = $("reveal").checked ? "text" : "password";
+function clock(entry) {
+  if (!entry.time) return "";
+  const d = new Date(entry.time);
+  const two = n => String(n).padStart(2, "0");
+  return "  ·  " + two(d.getDate()) + "." + two(d.getMonth()+1) + " " + two(d.getHours()) + ":" + two(d.getMinutes());
+}
+function show(data) {
+  const list = peer ? data.messages : data.users;
+  if (last === JSON.stringify(list)) return;
+  last = JSON.stringify(list);
+  $("auth").hidden = true;
+  $("app").hidden = false;
+  $("title").textContent = peer ? peerName : "Мой логин — " + myName;
+  $("send").hidden = $("back").hidden = !peer;
+  $("exit").hidden = !!peer;
+  const rows = $("rows");
+  const follow = !rows.childElementCount || document.documentElement.scrollHeight - scrollY - innerHeight < 75;
+  rows.replaceChildren();
+  if (!list.length) rows.textContent = peer ? "Напиши первое сообщение" : "Пока нет собеседников";
+  for (const item of list) {
+    if (!peer) {
+      const user = button(rows, item.name + clock(item), () => openChat(item.id, item.name));
+      const preview = document.createElement("small");
+      preview.textContent = item.preview ? (item.mine ? "Я: " : "") + item.preview : "Начать диалог";
+      user.append(preview);
+    } else {
+      const row = document.createElement("p");
+      const label = document.createElement("small");
+      label.textContent = (item.mine ? "Я" : peerName) + clock(item) + (item.edited ? " · изменено" : "");
+      row.append(label, document.createTextNode(item.body));
+      if (item.mine) {
+        row.className = "mine";
+        row.append(document.createElement("br"));
+        button(row, "Изменить", () => {
+          const body = prompt("Изменить сообщение", item.body);
+          if (body !== null) request("edit", {id:item.id, body});
+        });
+        button(row, "Удалить", () => {
+          if (confirm("Удалить у обоих?")) request("delete", {id:item.id});
+        });
+      }
+      rows.append(row);
+    }
+  }
+  if (peer && follow) $("send").scrollIntoView({block:"nearest"});
+}
+function openChat(id, name) {
+  if (busy) {
+    if (reading && !pending) pending = () => openChat(id, name);
+    return;
+  }
+  last = "";
+  peer = id;
+  peerName = name;
+  $("rows").replaceChildren();
+  $("send").hidden = true;
+  $("message").value = "";
+  request("read");
+}
+async function request(action, fields = {}) {
+  if ((action === "send" || action === "edit") && !fields.body.trim()) {
+    $("status").textContent = "Введи текст сообщения";
+    return;
+  }
+  if (busy) {
+    if (reading && action !== "read" && !pending) pending = () => request(action, fields);
+    return;
+  }
+  busy = true;
+  reading = action === "read";
+  let again = false;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(location.pathname, {
+      method:"POST", headers:{"Content-Type":"application/json; charset=utf-8"},
+      body:JSON.stringify({action,token,peer,...fields}), signal:controller.signal
+    });
+    const data = await response.json();
+    if (data.error) { $("status").textContent = data.error; return; }
+    if (data.expired || action === "logout") { location.reload(); return; }
+    if (data.token) {
+      token = data.token;
+      myName = fields.name;
+      $("password").value = "";
+      $("auth").hidden = true;
+      again = true;
+    } else {
+      if (action === "send" && $("message").value === fields.body) $("message").value = "";
+      show(data);
+    }
+    if (action !== "read" || $("status").textContent.startsWith("Нет связи")) $("status").textContent = "";
+  } catch {
+    $("status").textContent = "Нет связи. Проверь Wi-Fi и адрес на Android.";
+  } finally {
+    clearTimeout(timeout);
+    busy = false;
+    reading = false;
+    const next = pending;
+    pending = null;
+    if (next) next();
+    else if (again) request("read");
+  }
+}
+function auth(action) {
+  if (!$("auth").reportValidity()) return;
+  request(action, {name:$("name").value.trim(),password:$("password").value});
+}
+$("auth").onsubmit = e => { e.preventDefault(); auth("login"); };
+$("register").onclick = () => auth("register");
+$("send").onsubmit = e => { e.preventDefault(); request("send",{body:$("message").value}); };
+$("back").onclick = () => openChat(0,"");
+$("exit").onclick = () => request("logout");
+setInterval(() => { if (token && !document.hidden) request("read"); },1500);
+</script>
+</html>
