@@ -1,0 +1,19 @@
+# Android Studio and Gradle
+.gradle/
+.idea/
+*.iml
+local.properties
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local databases and signing keys
+*.db
+*.db-*
+*.sqlite*
+*.jks
+*.keystore
+keystore.properties
+.DS_Store
+Thumbs.db
